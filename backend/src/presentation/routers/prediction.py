@@ -2,6 +2,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from application.use_cases.predict_use_case import PredictUseCase
+from domain.entities.llm_config import LLMConfig, ProviderSettings
+from infrastructure.persistence.api_key_resolver import resolve_api_key
 from infrastructure.persistence.json_usage_repository import JsonUsageRepository
 from infrastructure.persistence.json_llm_config_repository import JsonLLMConfigRepository
 from infrastructure.persistence.yaml_prompt_config_repository import YamlPromptConfigRepository
@@ -40,13 +42,25 @@ def predict(req: PredictRequest):
             status_code=400,
             detail="LLMのモデルが設定されていません。設定ページでモデルを選択してください。",
         )
-    if provider != "ollama" and provider_settings.api_key is None:
+    effective_api_key, _ = resolve_api_key(provider, provider_settings.api_key)
+    if provider != "ollama" and effective_api_key is None:
         raise HTTPException(
             status_code=400,
-            detail="APIキーが設定されていません。設定ページでAPIキーを入力してください。",
+            detail="APIキーが設定されていません。環境変数（.env）または設定ページでAPIキーを設定してください。",
         )
 
-    llm_client = LiteLLMClient(config)
+    effective_config = LLMConfig(
+        selected_provider=provider,
+        providers={
+            **config.providers,
+            provider: ProviderSettings(
+                model=provider_settings.model,
+                base_url=provider_settings.base_url,
+                api_key=effective_api_key,
+            ),
+        },
+    )
+    llm_client = LiteLLMClient(effective_config)
     use_case = PredictUseCase(llm_client=llm_client, prompt_config_repo=_prompt_config_repo)
     return use_case.predict(
         opponent_party=req.opponent_party,

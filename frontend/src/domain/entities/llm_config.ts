@@ -1,14 +1,28 @@
 export type Provider = 'anthropic' | 'openai' | 'google' | 'ollama'
+export type ApiKeySource = 'env' | 'config' | null
 
 export interface ProviderSettings {
   model: string | null
   base_url: string | null
-  api_key: string | null
+  api_key_set: boolean
+  api_key_source: ApiKeySource
 }
 
 export interface LLMConfig {
   selected_provider: Provider
   providers: Record<Provider, ProviderSettings>
+}
+
+export interface ProviderSettingsUpdate {
+  model: string | null
+  base_url: string | null
+  api_key?: string | null
+  clear_api_key?: boolean
+}
+
+export interface LLMConfigUpdate {
+  selected_provider: Provider
+  providers: Record<Provider, ProviderSettingsUpdate>
 }
 
 export const PROVIDER_LABELS: Record<Provider, string> = {

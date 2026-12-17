@@ -11,8 +11,8 @@ RUN uv pip install --system . && uv pip install --system --group dev .
 
 COPY src/ ./src/
 COPY tests/ ./tests/
-COPY data/ ./data/
 COPY config/ ./config/
+RUN mkdir -p ./data/sprites
 
 EXPOSE 8000
 
