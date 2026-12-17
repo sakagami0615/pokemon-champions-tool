@@ -1,6 +1,7 @@
 import litellm
 from domain.entities.llm_config import LLMConfig
 from domain.repositories.llm_client import ILLMClient
+from infrastructure.external.ollama_url import validate_ollama_base_url
 
 _PROVIDER_PREFIX: dict[str, str] = {
     "anthropic": "anthropic",
@@ -27,7 +28,7 @@ class LiteLLMClient(ILLMClient):
             "max_tokens": 1024,
         }
         if provider == "ollama" and settings.base_url:
-            kwargs["api_base"] = settings.base_url
+            kwargs["api_base"] = validate_ollama_base_url(settings.base_url)
         if settings.api_key:
             kwargs["api_key"] = settings.api_key
         response = litellm.completion(**kwargs)

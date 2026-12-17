@@ -472,9 +472,12 @@ async def test_put_llm_config_saves_and_returns():
 
 
 @pytest.mark.asyncio
-async def test_get_ollama_models_returns_model_names():
+async def test_get_ollama_models_returns_model_names(monkeypatch):
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
     with patch("presentation.routers.llm_config.requests.get") as mock_get:
         mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.is_redirect = False
         mock_resp.json.return_value = {
             "models": [{"name": "llama3.2"}, {"name": "mistral"}]
         }
@@ -484,14 +487,143 @@ async def test_get_ollama_models_returns_model_names():
             resp = await client.get("/api/ollama-models?base_url=http://localhost:11434")
     assert resp.status_code == 200
     assert resp.json()["models"] == ["llama3.2", "mistral"]
+    mock_get.assert_called_once_with(
+        "http://localhost:11434/api/tags",
+        timeout=5,
+        allow_redirects=False,
+    )
 
 
 @pytest.mark.asyncio
-async def test_get_ollama_models_returns_503_on_connection_error():
+async def test_get_ollama_models_uses_saved_config_when_base_url_omitted(monkeypatch):
+    from domain.entities.llm_config import LLMConfig, ProviderSettings
+
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
+    saved_config = LLMConfig(
+        selected_provider="ollama",
+        providers={
+            "ollama": ProviderSettings(
+                model=None,
+                base_url="http://host.docker.internal:11434",
+                api_key=None,
+            ),
+        },
+    )
+    with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.get_config.return_value = saved_config
+        with patch("presentation.routers.llm_config.requests.get") as mock_get:
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.is_redirect = False
+            mock_resp.json.return_value = {"models": [{"name": "llama3.2"}]}
+            mock_resp.raise_for_status = MagicMock()
+            mock_get.return_value = mock_resp
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.get("/api/ollama-models")
+    assert resp.status_code == 200
+    assert resp.json()["models"] == ["llama3.2"]
+    mock_get.assert_called_once_with(
+        "http://host.docker.internal:11434/api/tags",
+        timeout=5,
+        allow_redirects=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ssrf_url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://host.docker.internal:8000",
+        "http://localhost:11434?bypass=1",
+        "http://localhost:11434#frag",
+        "http://localhost:11434@169.254.169.254",
+        "http://localhost:11434/other",
+        "file:///etc/passwd",
+    ],
+)
+async def test_get_ollama_models_rejects_disallowed_base_url(monkeypatch, ssrf_url):
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
+    with patch("presentation.routers.llm_config.requests.get") as mock_get:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/ollama-models", params={"base_url": ssrf_url})
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "許可されていないOllamaエンドポイントURLです"
+    mock_get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_ollama_models_rejects_redirect_response(monkeypatch):
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
+    with patch("presentation.routers.llm_config.requests.get") as mock_get:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 302
+        mock_resp.is_redirect = True
+        mock_get.return_value = mock_resp
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/ollama-models?base_url=http://localhost:11434")
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "Ollamaへの接続に失敗しました"
+
+
+@pytest.mark.asyncio
+async def test_get_ollama_models_returns_503_without_internal_error_detail(monkeypatch):
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
     with patch(
         "presentation.routers.llm_config.requests.get",
-        side_effect=Exception("connection refused"),
+        side_effect=Exception("connection refused to internal host 10.0.0.5"),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/api/ollama-models?base_url=http://localhost:11434")
     assert resp.status_code == 503
+    assert resp.json()["detail"] == "Ollamaへの接続に失敗しました"
+    assert "connection refused" not in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_put_llm_config_rejects_disallowed_ollama_base_url(monkeypatch):
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
+    payload = {
+        "selected_provider": "ollama",
+        "providers": {
+            "anthropic": {"model": "claude-sonnet-4-6", "base_url": None, "api_key": None},
+            "openai": {"model": "gpt-4o", "base_url": None, "api_key": None},
+            "google": {"model": "gemini-2.0-flash", "base_url": None, "api_key": None},
+            "ollama": {"model": "llama3.2", "base_url": "http://169.254.169.254", "api_key": None},
+        },
+    }
+    with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.save_config = MagicMock()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.put("/api/llm-config", json=payload)
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "許可されていないOllamaエンドポイントURLです"
+    mock_repo.save_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_predict_rejects_disallowed_ollama_base_url(monkeypatch):
+    import application.state.scraping_state as state
+
+    monkeypatch.delenv("OLLAMA_ALLOWED_URLS", raising=False)
+    monkeypatch.setattr(state, "selected_date", None)
+    with patch("presentation.routers.prediction._usage_repo") as mock_repo:
+        mock_repo.get_usage_data.return_value = MagicMock()
+        with patch("presentation.routers.prediction._llm_config_repo") as mock_cfg:
+            mock_cfg.get_config.return_value = MagicMock(
+                selected_provider="ollama",
+                providers={
+                    "ollama": MagicMock(
+                        model="llama3.2",
+                        base_url="http://169.254.169.254",
+                        api_key=None,
+                    )
+                },
+            )
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.post("/api/predict", json={
+                    "opponent_party": ["リザードン"] * 6,
+                    "my_party": ["カメックス"] * 6,
+                })
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "許可されていないOllamaエンドポイントURLです"

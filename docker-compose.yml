@@ -2,7 +2,7 @@ services:
   backend:
     build: ./backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./backend/src:/app/src
       - ./backend/data:/app/data
@@ -15,13 +15,14 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - UV_SYSTEM_PYTHON=1
+      - OLLAMA_ALLOWED_URLS=${OLLAMA_ALLOWED_URLS:-http://host.docker.internal:11434,http://localhost:11434,http://127.0.0.1:11434}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
   frontend:
     build: ./frontend
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     volumes:
       - ./frontend/src:/app/src
       - ./frontend/index.html:/app/index.html
