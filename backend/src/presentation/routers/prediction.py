@@ -8,6 +8,7 @@ from infrastructure.persistence.json_usage_repository import JsonUsageRepository
 from infrastructure.persistence.json_llm_config_repository import JsonLLMConfigRepository
 from infrastructure.persistence.yaml_prompt_config_repository import YamlPromptConfigRepository
 from infrastructure.external.litellm_client import LiteLLMClient
+from infrastructure.external.ollama_url import validate_ollama_base_url
 import application.state.scraping_state as _state
 
 router = APIRouter(prefix="/api", tags=["prediction"])
@@ -48,6 +49,15 @@ def predict(req: PredictRequest):
             status_code=400,
             detail="APIキーが設定されていません。環境変数（.env）または設定ページでAPIキーを設定してください。",
         )
+    effective_base_url = provider_settings.base_url
+    if provider == "ollama" and provider_settings.base_url:
+        try:
+            effective_base_url = validate_ollama_base_url(provider_settings.base_url)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="許可されていないOllamaエンドポイントURLです",
+            )
 
     effective_config = LLMConfig(
         selected_provider=provider,
@@ -55,7 +65,7 @@ def predict(req: PredictRequest):
             **config.providers,
             provider: ProviderSettings(
                 model=provider_settings.model,
-                base_url=provider_settings.base_url,
+                base_url=effective_base_url,
                 api_key=effective_api_key,
             ),
         },

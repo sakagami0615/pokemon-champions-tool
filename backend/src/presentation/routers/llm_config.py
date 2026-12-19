@@ -1,13 +1,21 @@
+import logging
 from urllib.parse import urlparse
 import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, model_validator
 from domain.entities.llm_config import LLMConfig, ProviderSettings
+from infrastructure.external.ollama_url import (
+    get_default_ollama_base_url,
+    validate_ollama_base_url,
+)
 from infrastructure.persistence.api_key_resolver import ApiKeySource, resolve_api_key
 from infrastructure.persistence.json_llm_config_repository import JsonLLMConfigRepository
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["llm_config"])
 _llm_config_repo = JsonLLMConfigRepository()
+_INVALID_OLLAMA_URL_DETAIL = "許可されていないOllamaエンドポイントURLです"
+_OLLAMA_CONNECTION_ERROR_DETAIL = "Ollamaへの接続に失敗しました"
 _ALLOWED_PROVIDERS = frozenset({"anthropic", "openai", "google", "ollama"})
 
 
@@ -97,36 +105,73 @@ def put_llm_config(req: LLMConfigRequest) -> LLMConfigResponse:
         else:
             stored_api_key = existing_key
 
-        normalized_base_url = (
-            incoming.base_url.strip()
-            if name == "ollama" and incoming.base_url and incoming.base_url.strip()
-            else None
-        )
+        if name == "ollama":
+            if incoming.base_url is not None and incoming.base_url != "":
+                try:
+                    validated_base_url: str | None = validate_ollama_base_url(incoming.base_url)
+                except ValueError:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=_INVALID_OLLAMA_URL_DETAIL,
+                    )
+            else:
+                validated_base_url = None
+        else:
+            validated_base_url = None
+
         providers[name] = ProviderSettings(
             model=incoming.model,
-            base_url=normalized_base_url,
+            base_url=validated_base_url,
             api_key=stored_api_key,
         )
-
     config = LLMConfig(selected_provider=req.selected_provider, providers=providers)
     _llm_config_repo.save_config(config)
     return _to_response(config)
 
 
 @router.get("/ollama-models")
-def get_ollama_models(base_url: str):
+def get_ollama_models(base_url: str | None = None):
+    target_url = base_url
+    if target_url is None:
+        config = _llm_config_repo.get_config()
+        ollama_settings = config.providers.get("ollama")
+        target_url = (
+            ollama_settings.base_url
+            if ollama_settings is not None and ollama_settings.base_url
+            else get_default_ollama_base_url()
+        )
+
     try:
-        validated_url = _validate_http_url(base_url.strip())
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        validated_url = validate_ollama_base_url(target_url)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=_INVALID_OLLAMA_URL_DETAIL,
+        )
+
     try:
-        resp = requests.get(f"{validated_url}/api/tags", timeout=5)
+        resp = requests.get(
+            f"{validated_url}/api/tags",
+            timeout=5,
+            allow_redirects=False,
+        )
+        if getattr(resp, "is_redirect", False) is True or (
+            isinstance(resp.status_code, int) and 300 <= resp.status_code < 400
+        ):
+            logger.warning("Rejected redirect response from Ollama endpoint %s", validated_url)
+            raise HTTPException(
+                status_code=503,
+                detail=_OLLAMA_CONNECTION_ERROR_DETAIL,
+            )
         resp.raise_for_status()
         data = resp.json()
         models = [m["name"] for m in data.get("models", [])]
         return {"models": models}
-    except Exception as e:
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Failed to fetch Ollama models from %s", validated_url, exc_info=True)
         raise HTTPException(
             status_code=503,
-            detail=f"Ollamaへの接続に失敗しました: {str(e)}",
+            detail=_OLLAMA_CONNECTION_ERROR_DETAIL,
         )
