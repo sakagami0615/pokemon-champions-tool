@@ -1,4 +1,4 @@
-import type { LLMConfig } from '../../domain/entities/llm_config'
+import type { LLMConfig, LLMConfigUpdate } from '../../domain/entities/llm_config'
 
 const BASE = '/api'
 
@@ -8,7 +8,7 @@ export async function getLLMConfig(): Promise<LLMConfig> {
   return res.json()
 }
 
-export async function saveLLMConfig(config: LLMConfig): Promise<LLMConfig> {
+export async function saveLLMConfig(config: LLMConfigUpdate): Promise<LLMConfig> {
   const res = await fetch(`${BASE}/llm-config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

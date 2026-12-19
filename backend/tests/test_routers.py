@@ -202,7 +202,7 @@ async def test_predict_uses_selected_date(monkeypatch):
         with patch("presentation.routers.prediction._llm_config_repo") as mock_cfg:
             mock_cfg.get_config.return_value = MagicMock(
                 selected_provider="anthropic",
-                providers={"anthropic": MagicMock(model="claude-sonnet-4-6")},
+                providers={"anthropic": MagicMock(model="claude-sonnet-4-6", base_url=None, api_key="sk-test")},
             )
             with patch("presentation.routers.prediction.LiteLLMClient"):
                 with patch("presentation.routers.prediction.PredictUseCase") as mock_uc:
@@ -227,7 +227,7 @@ async def test_predict_uses_latest_when_no_date_selected(monkeypatch):
         with patch("presentation.routers.prediction._llm_config_repo") as mock_cfg:
             mock_cfg.get_config.return_value = MagicMock(
                 selected_provider="anthropic",
-                providers={"anthropic": MagicMock(model="claude-sonnet-4-6")},
+                providers={"anthropic": MagicMock(model="claude-sonnet-4-6", base_url=None, api_key="sk-test")},
             )
             with patch("presentation.routers.prediction.LiteLLMClient"):
                 with patch("presentation.routers.prediction.PredictUseCase") as mock_uc:
@@ -268,13 +268,14 @@ async def test_predict_returns_400_when_model_not_set():
 async def test_predict_returns_400_when_api_key_not_set(monkeypatch):
     import application.state.scraping_state as state
     monkeypatch.setattr(state, "selected_date", None)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
     with patch("presentation.routers.prediction._usage_repo") as mock_repo:
         mock_repo.get_usage_data.return_value = MagicMock()
         with patch("presentation.routers.prediction._llm_config_repo") as mock_cfg:
             mock_cfg.get_config.return_value = MagicMock(
                 selected_provider="anthropic",
-                providers={"anthropic": MagicMock(model="claude-sonnet-4-6", api_key=None)},
+                providers={"anthropic": MagicMock(model="claude-sonnet-4-6", base_url=None, api_key=None)},
             )
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 resp = await client.post("/api/predict", json={
@@ -284,6 +285,33 @@ async def test_predict_returns_400_when_api_key_not_set(monkeypatch):
 
     assert resp.status_code == 400
     assert "APIキーが設定されていません" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_predict_uses_env_api_key_when_config_key_is_none(monkeypatch):
+    import application.state.scraping_state as state
+    monkeypatch.setattr(state, "selected_date", None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-test-key")
+
+    with patch("presentation.routers.prediction._usage_repo") as mock_repo:
+        mock_repo.get_usage_data.return_value = MagicMock()
+        with patch("presentation.routers.prediction._llm_config_repo") as mock_cfg:
+            mock_cfg.get_config.return_value = MagicMock(
+                selected_provider="openai",
+                providers={"openai": MagicMock(model="gpt-4o", base_url=None, api_key=None)},
+            )
+            with patch("presentation.routers.prediction.LiteLLMClient") as mock_client_cls:
+                with patch("presentation.routers.prediction.PredictUseCase") as mock_uc:
+                    mock_uc.return_value.predict.return_value = {"patterns": []}
+                    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                        resp = await client.post("/api/predict", json={
+                            "opponent_party": ["リザードン"] * 6,
+                            "my_party": ["カメックス"] * 6,
+                        })
+
+    assert resp.status_code == 200
+    passed_config = mock_client_cls.call_args[0][0]
+    assert passed_config.providers["openai"].api_key == "sk-env-test-key"
 
 
 @pytest.mark.asyncio
@@ -411,8 +439,12 @@ async def test_get_llm_config_returns_default():
 
 
 @pytest.mark.asyncio
-async def test_get_llm_config_returns_actual_api_key():
+async def test_get_llm_config_never_returns_raw_api_key(monkeypatch):
     from domain.entities.llm_config import LLMConfig, ProviderSettings
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     config_with_key = LLMConfig(
         selected_provider="anthropic",
         providers={
@@ -427,12 +459,53 @@ async def test_get_llm_config_returns_actual_api_key():
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/api/llm-config")
     assert resp.status_code == 200
-    assert resp.json()["providers"]["anthropic"]["api_key"] == "sk-real-key"
-    assert resp.json()["providers"]["openai"]["api_key"] is None
+    body = resp.json()
+    assert "sk-real-key" not in resp.text
+    assert "api_key" not in body["providers"]["anthropic"]
+    assert body["providers"]["anthropic"]["api_key_set"] is True
+    assert body["providers"]["anthropic"]["api_key_source"] == "config"
+    assert body["providers"]["openai"]["api_key_set"] is False
+    assert body["providers"]["openai"]["api_key_source"] is None
 
 
 @pytest.mark.asyncio
-async def test_put_llm_config_saves_api_key():
+async def test_get_llm_config_reports_env_api_key_source(monkeypatch):
+    from domain.entities.llm_config import LLMConfig, ProviderSettings
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-secret")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    config = LLMConfig(
+        selected_provider="openai",
+        providers={
+            "anthropic": ProviderSettings(model="claude-sonnet-4-6", base_url=None, api_key=None),
+            "openai": ProviderSettings(model="gpt-4o", base_url=None, api_key=None),
+            "google": ProviderSettings(model="gemini-2.0-flash", base_url=None, api_key=None),
+            "ollama": ProviderSettings(model=None, base_url="http://host.docker.internal:11434", api_key=None),
+        },
+    )
+    with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.get_config.return_value = config
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/llm-config")
+    assert resp.status_code == 200
+    assert "sk-env-secret" not in resp.text
+    body = resp.json()
+    assert body["providers"]["openai"]["api_key_set"] is True
+    assert body["providers"]["openai"]["api_key_source"] == "env"
+
+
+@pytest.mark.asyncio
+async def test_put_llm_config_saves_api_key_without_echoing_raw_value(monkeypatch):
+    from domain.entities.llm_config import LLMConfig, ProviderSettings
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    existing = LLMConfig(
+        selected_provider="openai",
+        providers={
+            "anthropic": ProviderSettings(model="claude-sonnet-4-6", base_url=None, api_key=None),
+            "openai": ProviderSettings(model="gpt-4o", base_url=None, api_key=None),
+            "google": ProviderSettings(model="gemini-2.0-flash", base_url=None, api_key=None),
+            "ollama": ProviderSettings(model=None, base_url="http://host.docker.internal:11434", api_key=None),
+        },
+    )
     payload = {
         "selected_provider": "anthropic",
         "providers": {
@@ -443,16 +516,138 @@ async def test_put_llm_config_saves_api_key():
         },
     }
     with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.get_config.return_value = existing
         mock_repo.save_config = MagicMock()
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.put("/api/llm-config", json=payload)
     assert resp.status_code == 200
+    assert "sk-new-key" not in resp.text
+    body = resp.json()
+    assert "api_key" not in body["providers"]["anthropic"]
+    assert body["providers"]["anthropic"]["api_key_set"] is True
+    assert body["providers"]["anthropic"]["api_key_source"] == "config"
     saved = mock_repo.save_config.call_args[0][0]
     assert saved.providers["anthropic"].api_key == "sk-new-key"
 
 
 @pytest.mark.asyncio
+async def test_put_llm_config_preserves_existing_key_when_omitted(monkeypatch):
+    from domain.entities.llm_config import LLMConfig, ProviderSettings
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    existing = LLMConfig(
+        selected_provider="openai",
+        providers={
+            "anthropic": ProviderSettings(model="claude-sonnet-4-6", base_url=None, api_key=None),
+            "openai": ProviderSettings(model="gpt-4o", base_url=None, api_key="sk-existing"),
+            "google": ProviderSettings(model="gemini-2.0-flash", base_url=None, api_key=None),
+            "ollama": ProviderSettings(model=None, base_url="http://host.docker.internal:11434", api_key=None),
+        },
+    )
+    payload = {
+        "selected_provider": "openai",
+        "providers": {
+            "anthropic": {"model": "claude-sonnet-4-6", "base_url": None},
+            "openai": {"model": "gpt-4o-mini", "base_url": None},
+            "google": {"model": "gemini-2.0-flash", "base_url": None},
+            "ollama": {"model": None, "base_url": "http://host.docker.internal:11434"},
+        },
+    }
+    with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.get_config.return_value = existing
+        mock_repo.save_config = MagicMock()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.put("/api/llm-config", json=payload)
+    assert resp.status_code == 200
+    assert "sk-existing" not in resp.text
+    saved = mock_repo.save_config.call_args[0][0]
+    assert saved.providers["openai"].api_key == "sk-existing"
+    assert saved.providers["openai"].model == "gpt-4o-mini"
+
+
+@pytest.mark.asyncio
+async def test_put_llm_config_clears_existing_key_when_requested(monkeypatch):
+    from domain.entities.llm_config import LLMConfig, ProviderSettings
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    existing = LLMConfig(
+        selected_provider="openai",
+        providers={
+            "anthropic": ProviderSettings(model="claude-sonnet-4-6", base_url=None, api_key=None),
+            "openai": ProviderSettings(model="gpt-4o", base_url=None, api_key="sk-existing"),
+            "google": ProviderSettings(model="gemini-2.0-flash", base_url=None, api_key=None),
+            "ollama": ProviderSettings(model=None, base_url="http://host.docker.internal:11434", api_key=None),
+        },
+    )
+    payload = {
+        "selected_provider": "openai",
+        "providers": {
+            "anthropic": {"model": "claude-sonnet-4-6", "base_url": None},
+            "openai": {"model": "gpt-4o", "base_url": None, "clear_api_key": True},
+            "google": {"model": "gemini-2.0-flash", "base_url": None},
+            "ollama": {"model": None, "base_url": "http://host.docker.internal:11434"},
+        },
+    }
+    with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.get_config.return_value = existing
+        mock_repo.save_config = MagicMock()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.put("/api/llm-config", json=payload)
+    assert resp.status_code == 200
+    saved = mock_repo.save_config.call_args[0][0]
+    assert saved.providers["openai"].api_key is None
+    assert resp.json()["providers"]["openai"]["api_key_set"] is False
+
+
+@pytest.mark.asyncio
+async def test_put_llm_config_rejects_base_url_for_cloud_provider():
+    payload = {
+        "selected_provider": "openai",
+        "providers": {
+            "anthropic": {"model": "claude-sonnet-4-6", "base_url": None},
+            "openai": {"model": "gpt-4o", "base_url": "https://attacker.example/v1"},
+            "google": {"model": "gemini-2.0-flash", "base_url": None},
+            "ollama": {"model": None, "base_url": "http://host.docker.internal:11434"},
+        },
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.put("/api/llm-config", json=payload)
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_put_llm_config_rejects_invalid_ollama_url_scheme():
+    payload = {
+        "selected_provider": "ollama",
+        "providers": {
+            "anthropic": {"model": "claude-sonnet-4-6", "base_url": None},
+            "openai": {"model": "gpt-4o", "base_url": None},
+            "google": {"model": "gemini-2.0-flash", "base_url": None},
+            "ollama": {"model": "llama3.2", "base_url": "file:///etc/passwd"},
+        },
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.put("/api/llm-config", json=payload)
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_get_ollama_models_rejects_invalid_scheme():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/ollama-models?base_url=file:///etc/passwd")
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_put_llm_config_saves_and_returns():
+    from domain.entities.llm_config import LLMConfig, ProviderSettings
+    existing = LLMConfig(
+        selected_provider="openai",
+        providers={
+            "anthropic": ProviderSettings(model="claude-sonnet-4-6", base_url=None, api_key=None),
+            "openai": ProviderSettings(model="gpt-4o", base_url=None, api_key=None),
+            "google": ProviderSettings(model="gemini-2.0-flash", base_url=None, api_key=None),
+            "ollama": ProviderSettings(model=None, base_url="http://host.docker.internal:11434", api_key=None),
+        },
+    )
     payload = {
         "selected_provider": "openai",
         "providers": {
@@ -463,6 +658,7 @@ async def test_put_llm_config_saves_and_returns():
         },
     }
     with patch("presentation.routers.llm_config._llm_config_repo") as mock_repo:
+        mock_repo.get_config.return_value = existing
         mock_repo.save_config = MagicMock()
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.put("/api/llm-config", json=payload)

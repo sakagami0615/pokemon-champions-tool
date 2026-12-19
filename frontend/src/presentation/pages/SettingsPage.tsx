@@ -20,6 +20,8 @@ export default function SettingsPage() {
 
   const {
     config,
+    apiKeyDrafts,
+    clearedApiKeys,
     ollamaModels,
     isSaving,
     isFetchingModels,
@@ -29,6 +31,7 @@ export default function SettingsPage() {
     updateProvider,
     updateModel,
     updateApiKey,
+    clearApiKey,
     updateOllamaBaseUrl,
     fetchOllamaModels,
     save,
@@ -49,6 +52,8 @@ export default function SettingsPage() {
         ) : (
           <ModelSettings
             config={config}
+            apiKeyDrafts={apiKeyDrafts}
+            clearedApiKeys={clearedApiKeys}
             ollamaModels={ollamaModels}
             isSaving={isSaving}
             isFetchingModels={isFetchingModels}
@@ -58,6 +63,7 @@ export default function SettingsPage() {
             onSelectProvider={updateProvider}
             onSelectModel={updateModel}
             onUpdateApiKey={updateApiKey}
+            onClearApiKey={clearApiKey}
             onUpdateOllamaBaseUrl={updateOllamaBaseUrl}
             onFetchOllamaModels={fetchOllamaModels}
             onSave={save}

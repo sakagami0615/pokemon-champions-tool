@@ -1,0 +1,13 @@
+# Runtime data and secrets must never enter the Docker build context
+data/
+data/llm_config.json
+.env
+.env.*
+scripts/output/
+
+# Python caches and local environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
