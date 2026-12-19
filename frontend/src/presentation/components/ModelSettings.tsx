@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import type { LLMConfig, Provider } from '../../domain/entities/llm_config'
+import type { ApiKeySource, LLMConfig, Provider } from '../../domain/entities/llm_config'
 import { PROVIDER_LABELS, PROVIDER_MODELS, PROVIDERS } from '../../domain/entities/llm_config'
 
 interface Props {
   config: LLMConfig
+  apiKeyDrafts: Partial<Record<Provider, string>>
+  clearedApiKeys: Partial<Record<Provider, boolean>>
   ollamaModels: string[]
   isSaving: boolean
   isFetchingModels: boolean
@@ -13,35 +14,75 @@ interface Props {
   onSelectProvider: (p: Provider) => void
   onSelectModel: (p: Provider, model: string) => void
   onUpdateApiKey: (p: Provider, key: string) => void
+  onClearApiKey: (p: Provider) => void
   onUpdateOllamaBaseUrl: (url: string) => void
   onFetchOllamaModels: () => void
   onSave: () => void
 }
 
 function ApiKeyInput({
-  apiKey,
+  draftValue,
+  apiKeySet,
+  apiKeySource,
+  isCleared,
   onUpdate,
+  onClear,
 }: {
-  apiKey: string | null
+  draftValue: string
+  apiKeySet: boolean
+  apiKeySource: ApiKeySource
+  isCleared: boolean
   onUpdate: (key: string) => void
+  onClear: () => void
 }) {
-  const [focused, setFocused] = useState(false)
+  const isEnvConfigured = apiKeySource === 'env'
+  const hasStoredKey = apiKeySet && apiKeySource === 'config' && !isCleared
+
+  const placeholder = isEnvConfigured
+    ? '環境変数で設定済み（.env が優先されます）'
+    : hasStoredKey
+      ? '設定済み（変更する場合のみ入力）'
+      : 'APIキーを入力（環境変数での設定を推奨）'
 
   return (
-    <input
-      type="text"
-      value={focused ? (apiKey ?? '') : (apiKey ? '*'.repeat(10) : '')}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
-      onChange={(e) => onUpdate(e.target.value)}
-      placeholder="API Key here"
-      className="flex-1 px-2 py-1 text-sm border rounded dark:bg-gray-800 dark:border-gray-600"
-    />
+    <div className="flex-1 space-y-1">
+      <div className="flex items-center gap-2">
+        <input
+          type="password"
+          autoComplete="off"
+          value={draftValue}
+          onChange={(e) => onUpdate(e.target.value)}
+          placeholder={placeholder}
+          className="flex-1 px-2 py-1 text-sm border rounded dark:bg-gray-800 dark:border-gray-600"
+        />
+        {hasStoredKey && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="px-2 py-1 text-xs border rounded text-gray-600 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
+          >
+            クリア
+          </button>
+        )}
+      </div>
+      {isEnvConfigured && (
+        <p className="text-xs text-indigo-600 dark:text-indigo-400">
+          環境変数から読み込み中
+        </p>
+      )}
+      {isCleared && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          保存時に登録済みAPIキーを削除します
+        </p>
+      )}
+    </div>
   )
 }
 
 export default function ModelSettings({
   config,
+  apiKeyDrafts,
+  clearedApiKeys,
   ollamaModels,
   isSaving,
   isFetchingModels,
@@ -51,6 +92,7 @@ export default function ModelSettings({
   onSelectProvider,
   onSelectModel,
   onUpdateApiKey,
+  onClearApiKey,
   onUpdateOllamaBaseUrl,
   onFetchOllamaModels,
   onSave,
@@ -152,13 +194,17 @@ export default function ModelSettings({
                       ))}
                     </select>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-sm text-gray-600 dark:text-gray-400 w-28">
+                  <div className="flex items-start gap-2">
+                    <label className="text-sm text-gray-600 dark:text-gray-400 w-28 pt-1">
                       APIキー
                     </label>
                     <ApiKeyInput
-                      apiKey={settings.api_key}
+                      draftValue={apiKeyDrafts[provider] ?? ''}
+                      apiKeySet={settings.api_key_set}
+                      apiKeySource={settings.api_key_source}
+                      isCleared={Boolean(clearedApiKeys[provider])}
                       onUpdate={(key) => onUpdateApiKey(provider, key)}
+                      onClear={() => onClearApiKey(provider)}
                     />
                   </div>
                 </div>

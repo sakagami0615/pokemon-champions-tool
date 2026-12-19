@@ -76,15 +76,15 @@
 
 - 対応プロバイダー: Anthropic / OpenAI / Google / Ollama（ローカルLLM）
 - プロバイダーとモデルをラジオボタン＋プルダウンで選択する
-- 各プロバイダーの APIキーは設定画面から入力・保存する
+- 各プロバイダーの APIキーは環境変数（`.env`: `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`）での設定を推奨し、設定画面からの入力・保存にも対応する（環境変数が優先される）
 - Ollama はエンドポイントURL（デフォルト: `http://host.docker.internal:11434`）を指定し、「一覧を取得」ボタンでインストール済みモデルを取得する
 - 選択中プロバイダーのモデルが未設定の場合、保存ボタンを無効化する
-- 設定は `data/llm_config.json` に永続化される
+- 設定は `data/llm_config.json`（パーミッション `0600`）に永続化される。API レスポンスでは API キーの生値を返さず、`api_key_set` / `api_key_source` のみを返す
 
 ### バックエンド API
 
 | エンドポイント | 説明 |
 |---|---|
-| `GET /api/llm-config` | 現在の LLM 設定（プロバイダー・モデル・APIキー）を返す |
-| `PUT /api/llm-config` | LLM 設定を保存する |
+| `GET /api/llm-config` | 現在の LLM 設定（プロバイダー・モデル・APIキー設定有無）を返す（APIキー生値は返却しない） |
+| `PUT /api/llm-config` | LLM 設定を保存し、APIキー生値を含まない設定状態を返す |
 | `GET /api/ollama-models` | 指定エンドポイントのOllamaインストール済みモデル一覧を返す |
