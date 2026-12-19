@@ -6,8 +6,10 @@ ENV UV_SYSTEM_PYTHON=1
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock* ./
-RUN uv pip install --system . && uv pip install --system --group dev .
+COPY pyproject.toml uv.lock ./
+RUN uv export --frozen --no-emit-project --group dev --format requirements-txt -o /tmp/requirements.txt \
+    && uv pip install --system --no-deps -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
 
 COPY src/ ./src/
 COPY tests/ ./tests/
