@@ -16,9 +16,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# UV lock file (generated, not versioned)
-backend/uv.lock
-
 # Backend runtime data (UI-generated, not version controlled)
 backend/data/
 backend/scripts/output/

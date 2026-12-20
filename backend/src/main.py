@@ -2,10 +2,18 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
+from presentation.middleware.upload_limit import UploadSizeLimitMiddleware
 from presentation.routers import data, recognition, prediction, party, llm_config
+from presentation.routers.recognition import IMAGE_TOO_LARGE_DETAIL, MAX_UPLOAD_REQUEST_BYTES
 
 app = FastAPI(title="Pokemon Champions Tool")
 
+app.add_middleware(
+    UploadSizeLimitMiddleware,
+    path="/api/recognize",
+    max_bytes=MAX_UPLOAD_REQUEST_BYTES,
+    detail=IMAGE_TOO_LARGE_DETAIL,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
