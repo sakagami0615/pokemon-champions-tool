@@ -1,6 +1,10 @@
 services:
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -18,6 +22,10 @@ services:
       - OLLAMA_ALLOWED_URLS=${OLLAMA_ALLOWED_URLS:-http://host.docker.internal:11434,http://localhost:11434,http://127.0.0.1:11434}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
   frontend:
     build: ./frontend
